@@ -1024,3 +1024,63 @@ async def chat(
     await db.flush()
 
     return display_text, tokens, str(asst_msg.id), actions
+
+
+# ── One-shot completion (no chat history) — shared by code-to-blueprint ───────
+
+async def complete(
+    system_prompt: str,
+    message:       str,
+    *,
+    prefer_large:  bool = False,
+    max_tokens:    Optional[int] = None,
+) -> tuple[str, int, str]:
+    """Run one prompt through the free-tier rotation.
+
+    prefer_large=True tries Gemini (1M context) before Groq — use it for long,
+    evidence-heavy prompts where answer quality matters more than speed.
+    Returns (text, tokens, provider_label). Raises AgentCallError when every
+    provider fails, like chat()."""
+    request_id = str(uuid.uuid4())
+    chars = len(system_prompt) + len(message)
+    providers = [p for p in _PROVIDERS if not (p["kind"] == "gemini" and genai is None)]
+    if prefer_large:
+        providers = sorted(providers, key=lambda p: p["kind"] != "gemini")
+    rate_exc: Optional[Exception] = None
+    other_exc: Optional[Exception] = None
+
+    for provider in providers:
+        if provider["kind"] != "gemini" and not _provider_key(provider["name"]):
+            continue
+        if chars > provider["input_chars"]:
+            continue
+        label = f'{provider["name"]}:{provider["model"]}'
+        try:
+            if provider["kind"] == "gemini":
+                parts = [types.Part(text=message)] if types is not None else []
+                text, tokens = await _call_gemini(system_prompt, [], parts, provider["model"])
+            else:
+                p = dict(provider)
+                if max_tokens:
+                    p["max_tokens"] = min(max_tokens, provider["max_tokens"])
+                text, tokens = await _call_openai_compat(
+                    p, _provider_key(provider["name"]), system_prompt, [], message)
+            return text, tokens, label
+        except Exception as exc:
+            if _is_rate_limit(exc):
+                rate_exc = exc
+                continue
+            other_exc = exc
+            if _should_failover(exc):
+                log.warning("complete(): %s failed (%s) — trying next.", label, type(exc).__name__)
+                continue
+            break
+
+    if other_exc is not None:
+        raise AgentCallError(error=_classify_error(other_exc, request_id)) from other_exc
+    raise AgentCallError(error=AgentError(
+        code="all_providers_exhausted",
+        user_message=USER_MESSAGES["all_providers_exhausted"],
+        retry_advice=RETRY_ADVICE["all_providers_exhausted"],
+        request_id=request_id,
+    )) from rate_exc

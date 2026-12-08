@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     @field_validator(
         "database_url", "supabase_url", "supabase_service_key",
         "secret_key", "gemini_api_key", "nim_api_key", "google_client_id",
-        "groq_api_key", "cerebras_api_key", "openrouter_api_key",
+        "groq_api_key", "cerebras_api_key", "openrouter_api_key", "github_token",
         "allowed_origins",
         mode="before",
     )
@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # OpenRouter :free models — optional last-resort pool (~50 requests/day free).
     openrouter_api_key: str = ""
     openrouter_model: str = "openai/gpt-oss-120b:free"
+
+    # ── GitHub (code-to-blueprint). Optional: public repos work without it.
+    # A token raises GitHub's API limit and lets the server read private repos it can access.
+    github_token: str = ""
 
     # ── NVIDIA NIM (OpenAI-compatible free tier — for lightweight AI tasks)
     nim_api_key: str = ""
