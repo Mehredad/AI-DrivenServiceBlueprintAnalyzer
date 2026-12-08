@@ -217,3 +217,22 @@ If using this tool in academic or research contexts, please cite:
 ## License
 
 MIT — free to use, modify, and distribute with attribution.
+
+## Performance
+
+Speed is a product requirement: the canvas must feel as fast as Miro or Mural on large boards.
+
+- `python perf/canvas_bench.py` measures edit, add, full-render and connector redraw times and scroll FPS on a 720-card / 150-connector board, using the real frontend in headless Chrome (no backend needed).
+- `python perf/canvas_smoke.py` checks that the incremental renderer shows the right thing after edits, adds, moves, deletes, structure changes and inline renames.
+- CI runs both on every pull request, and deploys are blocked if a budget is exceeded.
+
+| Large board (720 cards, 150 connectors) | Budget | Before | After |
+|---|---|---|---|
+| Edit a card | < 50 ms | 192 ms | ~19 ms |
+| Add a card | < 50 ms | 195 ms | ~27 ms |
+| Edit incl. connector redraw | < 100 ms | 369 ms | ~46 ms |
+| Scroll | ≥ 50 fps | ~9 fps | ~60 fps |
+
+Rules of thumb that keep it fast:
+- Never leave `backdrop-filter` on hidden elements: closed overlays use `visibility:hidden` and only get blur when `.open`.
+- Card changes go through `renderCanvas()`, which patches only the cells that changed. If you edit grid DOM by hand, call `_invalidateGrid()` first.

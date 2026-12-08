@@ -446,8 +446,11 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);fon
 .detail-content{font-size:11px;color:var(--text2);line-height:1.5;}
 
 /* MODALS */
-.overlay{position:fixed;inset:0;background:rgba(29,28,24,.42);z-index:500;display:flex;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:opacity .18s;}
-.overlay.open{opacity:1;pointer-events:all;}
+/* Closed overlays must not paint: an invisible full-screen backdrop-filter is
+   re-blurred on every frame (17 modals = 17 blurs/frame → ~9 fps scrolling).
+   visibility:hidden skips paint; blur applies only while a modal is open. */
+.overlay{position:fixed;inset:0;background:rgba(29,28,24,.42);z-index:500;display:flex;align-items:center;justify-content:center;padding:20px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility 0s linear .18s;}
+.overlay.open{opacity:1;visibility:visible;pointer-events:all;backdrop-filter:blur(3px);transition:opacity .18s,visibility 0s;}
 .modal{background:var(--surface);border-radius:var(--rxl);border:1px solid var(--border);box-shadow:0 24px 64px rgba(0,0,0,.18);width:100%;max-width:520px;max-height:88vh;display:flex;flex-direction:column;transform:translateY(10px);transition:transform .18s;}
 .overlay.open .modal{transform:translateY(0);}
 .modal.sm{max-width:400px;}
@@ -1003,8 +1006,8 @@ select.fi{appearance:none;cursor:pointer;}
 .sk-sess{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);}
 
 /* ── Monitor full-screen overlay ── */
-.monitor-overlay{position:fixed;inset:0;z-index:400;display:flex;justify-content:flex-end;opacity:0;pointer-events:none;transition:opacity .22s;}
-.monitor-overlay.open{opacity:1;pointer-events:all;}
+.monitor-overlay{position:fixed;inset:0;z-index:400;display:flex;justify-content:flex-end;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .22s,visibility 0s linear .22s;}
+.monitor-overlay.open{opacity:1;visibility:visible;pointer-events:all;transition:opacity .22s,visibility 0s;}
 .monitor-backdrop{position:absolute;inset:0;background:rgba(29,28,24,.25);backdrop-filter:blur(2px);}
 .monitor-panel{position:relative;z-index:1;width:min(820px,calc(100vw - 56px));height:100%;background:var(--bg);border-left:1px solid var(--border);box-shadow:-8px 0 40px rgba(0,0,0,.1);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s cubic-bezier(.4,0,.2,1);}
 .monitor-overlay.open .monitor-panel{transform:translateX(0);}
@@ -3228,7 +3231,9 @@ function _doRenderCanvas() {
   if (gridEl)       gridEl.style.display        = isEmpty ? 'none' : 'grid';
   if (!isEmpty) {
     renderGrid();
-    renderConnectors();
+    // Lines are drawn on the next frame: cards appear immediately, connectors
+    // (which must measure every endpoint) follow ~16 ms later.
+    _scheduleConnectors();
   } else {
     _clearConnectorSvg();
   }
@@ -3248,8 +3253,10 @@ function _refreshCell(laneId, stepId) {
   const cell = document.querySelector(`.bp-cell[data-lane="${lid}"][data-step="${sid}"]`);
   if (!cell) { renderCanvas(); return; }
   const cellEls = boardState.elements.filter(e => e.swimlane_id === laneId && e.step_id === stepId);
-  cell.innerHTML = cellEls.map(renderElementCard).join('') +
+  const cardsHtml = cellEls.map(renderElementCard).join('');
+  cell.innerHTML = cardsHtml +
     `<button class="bp-cell-add-btn" onclick="openAddElement('${lid}','${sid}')">+ add element</button>`;
+  cell._cardsHtml = cardsHtml;
   updateCanvasMeta();
   _scheduleConnectors();
 }
@@ -3329,12 +3336,63 @@ function updateProgressIndicator() {
   }
 }
 
+// ── Incremental canvas rendering ─────────────────────────────────────────────
+// The grid's STRUCTURE (lanes, steps, stages, headers, dividers) rarely changes;
+// cards change constantly. When the structure signature is unchanged we only
+// rewrite the cells whose cards changed, instead of rebuilding ~7,000 nodes.
+// Call _invalidateGrid() after editing grid DOM by hand (e.g. inline rename).
+let _gridStructSig = null;
+
+function _invalidateGrid() { _gridStructSig = null; }
+
+function _gridStructureSig(lanes, steps) {
+  return JSON.stringify([
+    lanes.map(l => [l.id, l.name, l.lane_type || '', l.divider_type || '']),
+    steps.map(st => [st.id, st.name, st.emotion || '', !!st.is_moment_of_truth]),
+    (boardState.stages || []).map(stg => [stg.id, stg.name, stg.stepIds]),
+    _stagingMode, _stagingMode ? [..._selectedStepIds] : 0,
+  ]);
+}
+
+function _bucketElementsByCell() {
+  const map = Object.create(null);
+  boardState.elements.forEach(e => {
+    if (!e.swimlane_id || !e.step_id) return;
+    const k = e.swimlane_id + '\x00' + e.step_id;
+    (map[k] || (map[k] = [])).push(e);
+  });
+  return map;
+}
+
+// Rewrite only cells whose card markup differs from what is on screen.
+// Returns false if the DOM is not in the expected shape (caller re-renders fully).
+function _patchGridCells(grid, cellMap) {
+  const cells = grid.querySelectorAll('.bp-cell');
+  for (const cell of cells) {
+    const html = (cellMap[cell.dataset.lane + '\x00' + cell.dataset.step] || [])
+      .map(renderElementCard).join('');
+    if (cell._cardsHtml === html) continue;
+    const addBtn = cell.querySelector(':scope > .bp-cell-add-btn');
+    if (!addBtn) return false;
+    cell.querySelectorAll(':scope > .el-card').forEach(n => n.remove());
+    if (html) addBtn.insertAdjacentHTML('beforebegin', html);
+    cell._cardsHtml = html;
+  }
+  return true;
+}
+
 function renderGrid() {
   const grid = document.getElementById('canvas-grid');
   if (!grid) return;
   const lanes = [...boardState.swimlanes].sort((a, b) => a.order - b.order);
   const steps = [...boardState.steps].sort((a, b) => a.order - b.order);
   grid.style.setProperty('--step-count', steps.length);
+
+  const _sig = _gridStructureSig(lanes, steps);
+  if (_sig === _gridStructSig && grid.firstElementChild) {
+    if (_patchGridCells(grid, _bucketElementsByCell())) { _applyGridTemplate(); return; }
+  }
+  _gridStructSig = _sig;
 
   let html = '';
 
@@ -3396,12 +3454,8 @@ function renderGrid() {
   html += `<div class="bp-add-step-cell"><button class="btn btn-ghost" style="height:26px;font-size:10px;white-space:nowrap;" onclick="addStep()">+ Step</button></div>`;
 
   // Pre-bucket elements by cell key — O(n) instead of O(lanes×steps×elements)
-  const _cellMap = Object.create(null);
-  boardState.elements.forEach(e => {
-    if (!e.swimlane_id || !e.step_id) return;
-    const k = e.swimlane_id + '\x00' + e.step_id;
-    (_cellMap[k] || (_cellMap[k] = [])).push(e);
-  });
+  const _cellMap = _bucketElementsByCell();
+  const _cardsByCell = Object.create(null);
 
   // Swimlane rows
   lanes.forEach((lane, li) => {
@@ -3422,9 +3476,11 @@ function renderGrid() {
       </span>
     </div>`;
     steps.forEach(step => {
-      const cellEls = _cellMap[lane.id + '\x00' + step.id] || [];
+      const _ck = lane.id + '\x00' + step.id;
+      const _cards = (_cellMap[_ck] || []).map(renderElementCard).join('');
+      _cardsByCell[_ck] = _cards;
       html += `<div class="bp-cell" data-lane="${escHtml(lane.id)}" data-step="${escHtml(step.id)}">
-        ${cellEls.map(renderElementCard).join('')}
+        ${_cards}
         <button class="bp-cell-add-btn" onclick="openAddElement('${escHtml(lane.id)}','${escHtml(step.id)}')">+ add element</button>
       </div>`;
     });
@@ -3441,6 +3497,10 @@ function renderGrid() {
   html += `<div class="bp-add-swimlane-row"><button class="btn btn-ghost" style="height:26px;font-size:10px;" onclick="addSwimlane()">+ Swimlane</button></div>`;
 
   grid.innerHTML = html;
+  // Remember what each cell shows so the next render can skip unchanged cells.
+  grid.querySelectorAll('.bp-cell').forEach(cell => {
+    cell._cardsHtml = _cardsByCell[cell.dataset.lane + '\x00' + cell.dataset.step] || '';
+  });
   _applyGridTemplate();
 }
 
@@ -3449,6 +3509,7 @@ function persistStructure() {
 }
 
 function startInlineEdit(nameEl, currentName, onCommit) {
+  _invalidateGrid();  // header DOM is edited by hand below
   const input = document.createElement('input');
   input.className = 'bp-inline-edit';
   input.value = currentName;
