@@ -562,6 +562,26 @@ select.fi{appearance:none;cursor:pointer;}
 .user-msg-author{font-size:9px;font-family:'JetBrains Mono',monospace;color:var(--text3);margin-bottom:2px;text-align:right;}
 /* --- Proposal cards (PRD-15) --- */
 .proposal-cards-container{display:flex;flex-direction:column;gap:6px;margin-top:8px;}
+/* Code → blueprint */
+.cm-src{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:7px;margin-bottom:6px;font-size:11px;}
+.cm-src-repo{font-weight:600;font-family:ui-monospace,monospace;font-size:11px;}
+.cm-src-meta{color:var(--text3);font-size:10px;}
+.cm-bar{flex:1;height:4px;background:var(--bg2);border-radius:2px;overflow:hidden;min-width:60px;}
+.cm-bar>i{display:block;height:100%;background:var(--blue);transition:width .2s;}
+.cm-levels{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
+.cm-level{border:1px solid var(--border);border-radius:8px;padding:10px;cursor:pointer;font-size:11px;line-height:1.4;}
+.cm-level.sel{border-color:var(--blue);background:var(--blue-bg);}
+.cm-level b{display:block;font-size:12px;margin-bottom:3px;}
+.cm-step{border:1px solid var(--border);border-radius:8px;margin-bottom:8px;}
+.cm-step-h{padding:7px 10px;font-weight:600;font-size:12px;border-bottom:1px solid var(--border);background:var(--bg2);border-radius:8px 8px 0 0;}
+.cm-card{display:flex;gap:8px;align-items:flex-start;padding:6px 10px;font-size:11px;border-bottom:1px solid var(--border);}
+.cm-card:last-child{border-bottom:none;}
+.cm-lane{flex:0 0 150px;color:var(--text3);font-size:10px;padding-top:1px;}
+.cm-ev{font-size:10px;color:var(--blue);text-decoration:none;margin-right:6px;font-family:ui-monospace,monospace;}
+.cm-tag{font-size:9px;padding:1px 5px;border-radius:8px;background:var(--amber-bg,#fff4e0);color:var(--amber,#a35800);margin-left:4px;}
+.cm-gaps li{margin-bottom:4px;font-size:11px;}
+.el-code-badge{font-size:8px;font-family:ui-monospace,monospace;color:var(--text3);border:1px solid var(--border2);border-radius:3px;padding:0 3px;margin-left:3px;flex-shrink:0;}
+.el-card.el-inferred{border-style:dashed;}
 .proposal-card{border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:11px;background:var(--surface);}
 .proposal-card.proposal-destructive{border-color:#e74c3c;background:rgba(231,76,60,.05);}
 .proposal-card.proposal-applied{border-color:#1abc9c;background:rgba(26,188,156,.06);opacity:.95;}
@@ -1883,6 +1903,7 @@ select.fi{appearance:none;cursor:pointer;}
           <div style="margin-left:auto;display:flex;gap:5px;">
             <button id="stage-mode-btn" class="btn btn-ghost" style="font-size:10px;height:26px;" onclick="toggleStagingMode()" title="Group steps into a phase/stage">Group Steps</button>
             <button class="btn btn-ghost" style="font-size:10px;height:26px;" onclick="askAgent('Do a full review of the current blueprint. Identify all gaps, risks, and opportunities, and give me a structured summary.')">AI Review</button>
+            <button class="btn btn-ghost" style="font-size:10px;height:26px;" onclick="openCodeMap()" title="Map a journey from your frontend and backend code">&lt;/&gt; From code</button>
             <button class="btn btn-ghost" style="font-size:10px;height:26px;" onclick="openAddElement(null,null)">+ Element</button>
           </div>
         </div>
@@ -1893,6 +1914,7 @@ select.fi{appearance:none;cursor:pointer;}
           <h2>Your blueprint is empty</h2>
           <p>Start by adding a swimlane — for example, <em>"Customer Actions"</em>, <em>"Frontstage Employee Actions"</em>, or <em>"Support Processes"</em>.</p>
           <button class="btn btn-primary" onclick="addSwimlane()">+ Add swimlane</button>
+          <button class="btn btn-ghost" onclick="openCodeMap()" title="Connect GitHub repos and map a journey exactly as the code implements it">&lt;/&gt; Map a journey from your code</button>
           <button class="btn btn-ghost" onclick="triggerImportFlow()" style="font-size:12px;color:var(--text3);">↑ Import from Figma, Miro, or Mural</button>
         </div>
         <!-- Empty state — has lanes but no steps -->
@@ -3996,12 +4018,15 @@ function renderElementCard(el) {
   const recentAgent = el.updated_by_actor === 'agent' && el.updated_at &&
     (Date.now() - new Date(el.updated_at).getTime() < 86400000);
   const aiBadge = recentAgent ? '<span class="el-ai-badge">AI</span>' : '';
+  const _fromCode = el.meta && el.meta.source === 'code';
+  const codeBadge = _fromCode ? '<span class="el-code-badge" title="Mapped from code — open to see the files">&lt;/&gt;</span>' : '';
+  const inferredCls = _fromCode && el.meta.confidence === 'inferred' ? ' el-inferred' : '';
   const _eid = escHtml(el.id);
   const _pd = `onmousedown="event.stopPropagation();_portMouseDown('element','${_eid}',event)" onclick="event.stopPropagation();_portClick('element','${_eid}',event)" onmouseenter="_portEnter()" onmouseleave="_portLeave(this.closest('.el-card'),event)"`;
-  return `<div class="el-card el-${escHtml(el.type)}${dimCls}" data-el-id="${_eid}" title="${escHtml(el.name)}" onclick="elCardClicked('${_eid}',event)" oncontextmenu="elCardContextMenu(event,'${_eid}')" onmousemove="_portMove(this,event)" onmouseleave="_portLeave(this,event)">
+  return `<div class="el-card el-${escHtml(el.type)}${dimCls}${inferredCls}" data-el-id="${_eid}" title="${escHtml(el.name)}" onclick="elCardClicked('${_eid}',event)" oncontextmenu="elCardContextMenu(event,'${_eid}')" onmousemove="_portMove(this,event)" onmouseleave="_portLeave(this,event)">
     <span class="el-icon">${t.icon}</span>
     <span class="el-name">${escHtml(el.name)}</span>
-    ${aiBadge}
+    ${aiBadge}${codeBadge}
     <span class="el-status el-status-${escHtml((el.status||'draft').replace('-','_'))}"></span>
     <span class="conn-port" data-edge="top"    ${_pd}></span>
     <span class="conn-port" data-edge="right"  ${_pd}></span>
@@ -4097,6 +4122,7 @@ function openElementDrawer(id) {
     <div class="fg"><div class="fl">Swimlane</div><select class="fi" id="eld-swimlane">${lanesOpts}</select></div>
     <div class="fg"><div class="fl">Step</div><select class="fi" id="eld-step">${stepsOpts}</select></div>
     ${metaFieldsHtml ? `<div style="border-top:1px solid var(--border);padding-top:10px;margin-top:2px;display:flex;flex-direction:column;gap:10px;">${metaFieldsHtml}</div>` : ''}
+    ${_codeEvidenceHtml(el)}
     ${(el.created_by_actor || el.updated_by_actor) ? `
     <div class="el-prov-section">
       <div class="el-prov-label">Edit history</div>
@@ -4128,7 +4154,10 @@ async function saveElementDrawer() {
   if (saveBtn && saveBtn.disabled) return;
   if (saveBtn) saveBtn.disabled = true;
 
-  const meta = {};
+  // Keep meta the form doesn't show (e.g. code evidence, confidence); the
+  // form's own fields overwrite their keys below.
+  const meta = Object.fromEntries(Object.entries(el.meta || {})
+    .filter(([k]) => !document.getElementById(`el-meta-${k}`)));
   document.querySelectorAll('#el-drawer-body [id^="el-meta-"]').forEach(field => {
     const key = field.id.replace('el-meta-', '');
     let val = field.value?.trim();
@@ -4659,7 +4688,10 @@ async function callBackendAgent(userMsg, attachments = []) {
     // If agent returned empty message but with actions, show a neutral intro line
     const displayText = text || (proposedActions.length ? '*Here are my proposed changes — review and approve each one:*' : '');
     const agentWrap = addAgentMsg(displayText, getContextActions(userMsg));
-    if (proposedActions.length) appendProposalCards(agentWrap, proposedActions, currentBoardId);
+    const codeMaps = proposedActions.filter(a => a && a.type === 'map_from_code');
+    const boardActions = proposedActions.filter(a => !a || a.type !== 'map_from_code');
+    codeMaps.forEach(a => _appendCodeMapCard(agentWrap, a.payload || {}));
+    if (boardActions.length) appendProposalCards(agentWrap, boardActions, currentBoardId);
     // Persist exchange to active session
     _persistExchange(userMsg, displayText);
 
@@ -7839,6 +7871,248 @@ async function dismissInsight(id) {
   if (currentBoardId) await persistInsightDismiss(id);
 }
 
+// ═══════════════════════════════════════════════════════
+// CODE → BLUEPRINT — connect repos, map a journey from code
+// ═══════════════════════════════════════════════════════
+const CM_LEVELS = [
+  { id: 'high',     label: 'High-level', who: 'Leaders & architects',
+    desc: 'Journey stages, the main screens, grouped backend capabilities, key data and third parties.' },
+  { id: 'medium',   label: 'Medium',     who: 'Service designers',
+    desc: 'One step per screen or action, with the endpoints it calls and the data behind it.' },
+  { id: 'detailed', label: 'Detailed',   who: 'Delivery teams',
+    desc: 'Every endpoint, data entity and third-party call, including error and alternative paths.' },
+];
+const _cm = { sources: [], stage: 'connect', journey: '', detail: 'medium', job: null, busy: false, polling: new Set() };
+
+async function _cmApi(path, opts = {}) {
+  const res = await apiFetch(`/api/boards/${currentBoardId}${path}`, opts);
+  if (!res) throw new Error('Please sign in again');
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}
+
+async function openCodeMap(opts = {}) {
+  if (!currentUser) { showToast('Sign in to map journeys from code'); return; }
+  if (!await _ensureBoard()) return;
+  if (opts.journey) _cm.journey = opts.journey;
+  if (opts.detail && CM_LEVELS.some(l => l.id === opts.detail)) _cm.detail = opts.detail;
+  _cm.job = null;
+  openModal('code-map');
+  _renderCodeMap('Loading connected repositories…');
+  try { _cm.sources = await _cmApi('/code-sources'); } catch (e) { _cm.sources = []; }
+  _cm.sources.filter(s => s.status === 'indexing').forEach(_cmPoll);
+  _cm.stage = _cm.sources.some(s => s.status === 'ready') ? 'map' : 'connect';
+  _renderCodeMap();
+  if (opts.autostart && _cm.stage === 'map' && _cm.journey) runCodeMap();
+}
+
+function closeCodeMap() { closeModal('code-map'); }
+
+function _cmSourceRow(s) {
+  const pct = s.progress.total ? Math.round(100 * s.progress.done / s.progress.total) : 0;
+  const sum = s.summary || {};
+  const status = s.status === 'ready'
+    ? `${sum.screens} screens · ${sum.endpoints} endpoints · ${sum.models} data · ${sum.externals} third parties`
+    : s.status === 'failed' ? `<span style="color:var(--red)">${escHtml(s.error || 'Indexing failed')}</span>`
+    : `Reading code… ${s.progress.done}/${s.progress.total} files`;
+  return `<div class="cm-src">
+    <div style="flex:0 0 auto;">
+      <div class="cm-src-repo">${escHtml(s.repo)}${s.label ? ` <span class="cm-src-meta">· ${escHtml(s.label)}</span>` : ''}</div>
+      <div class="cm-src-meta">${escHtml(s.ref || '')}@${escHtml((s.commit_sha || '').slice(0, 7))} — ${status}</div>
+    </div>
+    ${s.status === 'indexing' ? `<div class="cm-bar"><i style="width:${pct}%"></i></div>` : '<div style="flex:1"></div>'}
+    <button class="bp-act-btn del" title="Disconnect" onclick="removeCodeSource('${escHtml(s.id)}')">✕</button>
+  </div>`;
+}
+
+function _renderCodeMap(loadingText) {
+  const body = document.getElementById('cm-body');
+  const foot = document.getElementById('cm-foot');
+  const sub  = document.getElementById('cm-sub');
+  if (!body || !foot) return;
+  if (loadingText) {
+    body.innerHTML = `<div style="padding:40px;text-align:center;color:var(--text2);font-size:12px;">${escHtml(loadingText)}</div>`;
+    foot.innerHTML = '';
+    return;
+  }
+  const ready = _cm.sources.filter(s => s.status === 'ready');
+  if (_cm.stage === 'connect') {
+    sub.textContent = 'Step 1 of 3 · Connect the repositories behind the service';
+    body.innerHTML = `
+      <p style="font-size:12px;color:var(--text2);margin:0 0 10px;">Connect the frontend and backend repositories (and mobile, if any). The tool reads routes, screens, API calls, data models and third-party services — every card it creates links back to the file and line it came from.</p>
+      ${_cm.sources.map(_cmSourceRow).join('') || '<div class="cm-src-meta" style="margin-bottom:10px;">No repositories connected yet.</div>'}
+      <div style="display:grid;grid-template-columns:1fr 150px auto;gap:6px;margin-top:8px;">
+        <input class="fi" id="cm-url" placeholder="https://github.com/owner/repo  (or owner/repo/tree/branch)" onkeydown="if(event.key==='Enter')connectCodeSource()">
+        <input class="fi" id="cm-label" placeholder="Label, e.g. Frontend" list="cm-label-opts">
+        <button class="btn btn-primary" id="cm-connect-btn" onclick="connectCodeSource()">Connect</button>
+      </div>
+      <datalist id="cm-label-opts"><option value="Frontend"><option value="Backend / API"><option value="Mobile app"><option value="Admin / staff tool"></datalist>
+      <div class="fh" style="margin-top:6px;">Public GitHub repos work straight away. Private repos need a GITHUB_TOKEN on the server with access to them.</div>`;
+    foot.innerHTML = `<button class="btn btn-ghost" onclick="closeCodeMap()">Close</button>
+      <button class="btn btn-primary" style="margin-left:auto;" ${ready.length ? '' : 'disabled'} onclick="_cm.stage='map';_renderCodeMap()">Next: choose a journey →</button>`;
+    return;
+  }
+  if (_cm.stage === 'map') {
+    sub.textContent = 'Step 2 of 3 · Which journey, and how detailed?';
+    body.innerHTML = `
+      <div class="fg"><div class="fl">Journey to map</div>
+        <input class="fi" id="cm-journey" value="${escHtml(_cm.journey)}" placeholder="e.g. Book a GP appointment, Order a repeat prescription, Reset password" oninput="_cm.journey=this.value" onkeydown="if(event.key==='Enter')runCodeMap()">
+        <div class="fh">Use the words people use for it — the tool also searches for related terms in the code.</div></div>
+      <div class="fg"><div class="fl">Level of detail</div>
+        <div class="cm-levels">${CM_LEVELS.map(l => `
+          <div class="cm-level${_cm.detail === l.id ? ' sel' : ''}" onclick="_cm.detail='${l.id}';_renderCodeMap()">
+            <b>${l.label}</b><span style="color:var(--text3);">${l.who}</span><div style="margin-top:4px;">${l.desc}</div></div>`).join('')}
+        </div></div>
+      <div class="fg"><div class="fl">Reading from</div>${ready.map(s => `<div class="cm-src-meta">• ${escHtml(s.repo)}${s.label ? ' (' + escHtml(s.label) + ')' : ''}</div>`).join('')}
+        <a href="#" style="font-size:10px;" onclick="event.preventDefault();_cm.stage='connect';_renderCodeMap()">Manage repositories</a></div>`;
+    foot.innerHTML = `<button class="btn btn-ghost" onclick="_cm.stage='connect';_renderCodeMap()">← Repositories</button>
+      <button class="btn btn-primary" style="margin-left:auto;" id="cm-run-btn" onclick="runCodeMap()">Map journey</button>`;
+    setTimeout(() => document.getElementById('cm-journey')?.focus(), 50);
+    return;
+  }
+  // review
+  const r = (_cm.job && _cm.job.result) || {};
+  const level = CM_LEVELS.find(l => l.id === _cm.job.detail)?.label || '';
+  sub.textContent = `Step 3 of 3 · Review "${_cm.job.journey}" (${level}) before adding it to the board`;
+  const byStep = {};
+  (r.elements || []).forEach(e => { (byStep[e.step_name] = byStep[e.step_name] || []).push(e); });
+  const laneOrder = (r.swimlanes || []).map(l => l.name);
+  body.innerHTML = `
+    ${r.summary ? `<p style="font-size:12px;margin:0 0 8px;">${escHtml(r.summary)}</p>` : ''}
+    <div class="cm-src-meta" style="margin-bottom:10px;">${r.stats.cards} cards · ${r.stats.evidenced} linked to code · ${r.stats.inferred} assumptions (dashed) · ${r.evidence_considered} code items considered</div>
+    ${(r.steps || []).map(st => `<div class="cm-step"><div class="cm-step-h">${escHtml(st.name)}</div>
+      ${(byStep[st.name] || []).sort((a, b) => laneOrder.indexOf(a.swimlane_name) - laneOrder.indexOf(b.swimlane_name)).map(e => `
+        <div class="cm-card"><div class="cm-lane">${escHtml(e.swimlane_name)}</div>
+          <div style="flex:1;"><div><b>${escHtml(e.name)}</b>${e.confidence === 'inferred' ? '<span class="cm-tag">assumption</span>' : ''}</div>
+            ${e.notes ? `<div style="color:var(--text2);margin:2px 0;">${escHtml(e.notes)}</div>` : ''}
+            <div>${(e.evidence || []).map(ev => `<a class="cm-ev" href="${escHtml(ev.url)}" target="_blank" rel="noopener" title="${escHtml(ev.repo + ' · ' + ev.file + ':' + ev.line)}">${escHtml(ev.what)}</a>`).join('')}</div>
+          </div></div>`).join('') || '<div class="cm-card cm-src-meta">No cards for this step.</div>'}
+      </div>`).join('')}
+    ${(r.gaps || []).length ? `<div class="fg"><div class="fl">Questions to confirm with the team (the code can't show these)</div><ul class="cm-gaps">${r.gaps.map(g => `<li>${escHtml(g)}</li>`).join('')}</ul></div>` : ''}`;
+  foot.innerHTML = `<button class="btn btn-ghost" style="color:var(--red);border-color:var(--red-bd);" onclick="discardCodeMap()">Discard</button>
+    <button class="btn btn-ghost" style="margin-left:auto;margin-right:8px;" onclick="discardCodeMap(true)">Try different settings</button>
+    <button class="btn btn-primary" id="cm-accept-btn" onclick="acceptCodeMap()">Add ${r.stats.cards} cards to the board</button>`;
+}
+
+async function connectCodeSource() {
+  const url = document.getElementById('cm-url')?.value?.trim();
+  const label = document.getElementById('cm-label')?.value?.trim() || null;
+  if (!url) { showToast('Paste a GitHub repository link'); return; }
+  const btn = document.getElementById('cm-connect-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+  try {
+    const src = await _cmApi('/code-sources', { method: 'POST', body: JSON.stringify({ url, label }) });
+    _cm.sources.push(src);
+    _renderCodeMap();
+    _cmPoll(src);
+  } catch (e) {
+    showToast(e.message);
+    if (btn) { btn.disabled = false; btn.textContent = 'Connect'; }
+  }
+}
+
+async function _cmPoll(src) {
+  if (_cm.polling.has(src.id)) return;
+  _cm.polling.add(src.id);
+  try {
+    let s = src;
+    while (s.status === 'indexing') {
+      s = await _cmApi(`/code-sources/${s.id}/advance`, { method: 'POST' });
+      const i = _cm.sources.findIndex(x => x.id === s.id);
+      if (i >= 0) _cm.sources[i] = s;
+      if (_cm.stage === 'connect' && document.getElementById('overlay-code-map')?.classList.contains('open')) _renderCodeMap();
+    }
+    if (s.status === 'ready') showToast(`${s.repo} is ready to map`);
+  } catch (e) {
+    showToast(`Indexing stopped: ${e.message}`);
+  } finally {
+    _cm.polling.delete(src.id);
+  }
+}
+
+async function removeCodeSource(id) {
+  const s = _cm.sources.find(x => x.id === id);
+  const ok = await bpConfirm(`Disconnect ${s ? s.repo : 'this repository'}? Cards already on the board stay.`, 'Disconnect repository?', 'Disconnect', true);
+  if (!ok) return;
+  try { await _cmApi(`/code-sources/${id}`, { method: 'DELETE' }); } catch (e) { showToast(e.message); return; }
+  _cm.sources = _cm.sources.filter(x => x.id !== id);
+  if (!_cm.sources.some(x => x.status === 'ready')) _cm.stage = 'connect';
+  _renderCodeMap();
+}
+
+async function runCodeMap() {
+  const journey = (_cm.journey || '').trim();
+  if (journey.length < 2) { showToast('Describe the journey to map'); return; }
+  if (_cm.busy) return;
+  _cm.busy = true;
+  const msgs = ['Finding the code behind this journey…', 'Following screens to the APIs they call…', 'Drafting the blueprint and checking every citation…'];
+  let i = 0;
+  _renderCodeMap(msgs[0]);
+  const tick = setInterval(() => { i = Math.min(i + 1, msgs.length - 1); _renderCodeMap(msgs[i]); }, 2500);
+  try {
+    const job = await _cmApi('/code-map', { method: 'POST', body: JSON.stringify({ journey, detail: _cm.detail }) });
+    if (job.status !== 'done') { showToast(job.error || 'Could not map this journey'); _cm.stage = 'map'; }
+    else { _cm.job = job; _cm.stage = 'review'; }
+  } catch (e) {
+    showToast(e.message); _cm.stage = 'map';
+  } finally {
+    clearInterval(tick); _cm.busy = false; _renderCodeMap();
+  }
+}
+
+async function acceptCodeMap() {
+  if (!_cm.job) return;
+  const btn = document.getElementById('cm-accept-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
+  try {
+    const out = await _cmApi(`/code-map/${_cm.job.job_id}/accept`, { method: 'POST', body: JSON.stringify({}) });
+    closeCodeMap();
+    await loadBoard(currentBoardId);
+    showToast(`Added ${out.elements_created} cards from code ✓`);
+    _cm.job = null; _cm.stage = 'map';
+  } catch (e) {
+    showToast(e.message);
+    if (btn) { btn.disabled = false; btn.textContent = 'Add to the board'; }
+  }
+}
+
+async function discardCodeMap(retry) {
+  if (_cm.job) { try { await _cmApi(`/code-map/${_cm.job.job_id}`, { method: 'DELETE' }); } catch (e) { /* already gone */ } }
+  _cm.job = null;
+  if (retry) { _cm.stage = 'map'; _renderCodeMap(); } else closeCodeMap();
+}
+
+function _codeEvidenceHtml(el) {
+  const m = el.meta || {};
+  if (m.source !== 'code') return '';
+  const ev = Array.isArray(m.evidence) ? m.evidence : [];
+  return `<div class="el-prov-section">
+    <div class="el-prov-label">From code${m.journey ? ` · ${escHtml(m.journey)}` : ''}</div>
+    ${m.confidence === 'inferred' ? '<div class="el-prov-row" style="color:var(--amber,#a35800);">Assumption — not found in the code. Confirm with the team.</div>' : ''}
+    ${ev.map(e => `<div class="el-prov-row"><a href="${escHtml(e.url)}" target="_blank" rel="noopener" class="cm-ev">${escHtml(e.what || e.file)}</a><span class="el-prov-time">${escHtml(e.file)}:${escHtml(String(e.line))}</span></div>`).join('')}
+  </div>`;
+}
+
+function _appendCodeMapCard(wrap, payload) {
+  const level = CM_LEVELS.find(l => l.id === payload.detail) || CM_LEVELS[1];
+  const card = document.createElement('div');
+  card.className = 'proposal-card';
+  card.style.marginTop = '7px';
+  card.innerHTML = `<div style="font-weight:600;margin-bottom:4px;">&lt;/&gt; Map "${escHtml(payload.journey || '')}" from code</div>
+    <div style="color:var(--text2);margin-bottom:6px;">${escHtml(level.label)} — ${escHtml(level.desc)}</div>
+    <button class="btn btn-primary" style="height:24px;font-size:10px;">Map it</button>
+    <button class="btn btn-ghost" style="height:24px;font-size:10px;margin-left:4px;">Change settings</button>`;
+  const [go, edit] = card.querySelectorAll('button');
+  go.onclick   = () => openCodeMap({ journey: payload.journey, detail: level.id, autostart: true });
+  edit.onclick = () => openCodeMap({ journey: payload.journey, detail: level.id });
+  const container = document.createElement('div');
+  container.className = 'proposal-cards-container';
+  container.appendChild(card);
+  wrap.appendChild(container);
+}
+
 function openModal(id) {
   // Redirect legacy stakeholders modal to the new personas overlay
   if (id === 'stakeholders') { openPersonasOverlay(); return; }
@@ -9166,6 +9440,22 @@ initApp();
 </div>
 
 <!-- IMPORT REVIEW OVERLAY -->
+<!-- CODE → BLUEPRINT -->
+<div class="overlay" id="overlay-code-map">
+  <div class="modal" style="max-width:900px;width:92vw;">
+    <div class="modal-head">
+      <div class="modal-icon" style="background:var(--blue-bg);font-family:monospace;font-size:12px;">&lt;/&gt;</div>
+      <div>
+        <div class="modal-title">Map a journey from code</div>
+        <div class="modal-sub" id="cm-sub">Connect repos · pick a journey · choose the level of detail</div>
+      </div>
+      <button class="btn-icon btn" onclick="closeCodeMap()" style="border:none;font-size:15px;margin-left:auto;">×</button>
+    </div>
+    <div class="modal-body" id="cm-body" style="min-height:260px;max-height:70vh;overflow:auto;"></div>
+    <div class="modal-foot" id="cm-foot"></div>
+  </div>
+</div>
+
 <div class="overlay" id="overlay-import-review">
   <div class="modal" style="max-width:900px;width:92vw;">
     <div class="modal-head">

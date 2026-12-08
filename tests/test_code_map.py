@@ -185,3 +185,34 @@ async def test_other_users_cannot_read_or_connect(client, auth_headers, board):
     assert r.status_code == 403
     r = await client.post(f"/api/boards/{board['id']}/code-sources", json={"url": "acme/api"}, headers=other)
     assert r.status_code == 403
+
+
+def test_agent_prompt_guides_code_mapping():
+    from app.services import agent_service as a
+    ctx = {"title": "T", "code_sources": [{"repo": "acme/web", "label": "Frontend", "status": "ready",
+                                           "screens": 4, "endpoints": 0, "models": 0, "externals": 1}]}
+    sec = a._code_section(ctx)
+    assert "acme/web (Frontend): ready" in sec
+    assert "High-level" in sec and "Medium" in sec and "Detailed" in sec
+    assert '"map_from_code"' in sec
+    none = a._code_section({"code_sources": []})
+    assert "From code" in none and "Do not invent" in none
+    assert "map_from_code" in a._ACTIONS_SECTION
+
+
+def test_agent_map_action_parses():
+    from app.services import agent_service as a
+    msg, actions = a._parse_agent_response(
+        '{"message": "Mapping it now.", "actions": [{"type": "map_from_code", '
+        '"payload": {"journey": "GP appointments", "detail": "high"}}]}')
+    assert actions == [{"type": "map_from_code", "payload": {"journey": "GP appointments", "detail": "high"}}]
+
+
+@pytest.mark.asyncio
+async def test_chat_context_lists_connected_code(client, auth_headers, board, db):
+    from app.services import agent_service as a
+    gh, fetch = _github({"acme/api": BACKEND})
+    with gh, fetch:
+        await _connect(client, auth_headers, board, "acme/api", "API")
+    ctx = await a.build_board_context(db, board["id"])
+    assert ctx["code_sources"][0]["repo"] == "acme/api" and ctx["code_sources"][0]["endpoints"] == 3

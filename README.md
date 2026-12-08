@@ -218,6 +218,19 @@ If using this tool in academic or research contexts, please cite:
 
 MIT — free to use, modify, and distribute with attribution.
 
+## Code → blueprint
+
+Map a journey exactly as the software implements it: connect the frontend and backend GitHub repos, name a journey ("Book a GP appointment"), choose **High-level**, **Medium** or **Detailed**, review, then add it to the board. You can also ask the agent ("populate the GP appointments journey"); it asks which level you want, then runs the same mapping.
+
+How accuracy is protected:
+1. **Index without AI.** Parsers pull out screens, routes, client API calls, data models and third-party services, each with file and line, then link them: screen → API call → endpoint (across repos, including mounted prefixes) → services, data and SDKs it imports.
+2. **Retrieve the journey's slice.** Your words are matched first, then related code terms, plus file cohesion. Only that slice goes to the AI, so even very large codebases fit free models.
+3. **Cite or flag.** Every card outside "User actions" must cite the index. Uncited system claims become "Questions to confirm", unknown citations are dropped, and every card links to the exact file and line on GitHub. Assumptions show with a dashed border.
+
+Supported: Express/Fastify/Hono, FastAPI/Flask/Django, Spring, ASP.NET, Go, Rails, Laravel, Next.js/SvelteKit/Remix, React Router/Vue/Angular/TanStack, server-rendered templates, Android/Compose/SwiftUI screens, and SQLAlchemy/SQLModel/Django/JPA/Prisma/Mongoose/EF/SQL models.
+
+Public repos work without setup. Set `GITHUB_TOKEN` on the server for private repos and higher GitHub limits. Indexing runs in time-boxed batches, so any repo size fits serverless limits.
+
 ## Performance
 
 Speed is a product requirement: the canvas must feel as fast as Miro or Mural on large boards.

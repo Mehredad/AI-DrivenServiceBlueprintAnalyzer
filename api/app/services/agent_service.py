@@ -439,7 +439,20 @@ async def build_board_context(db: AsyncSession, board_id: str) -> dict:
             for g in recent_gov
         ],
         **connector_ctx,
+        "code_sources": await _code_sources_ctx(db, board_id),
     }
+
+
+async def _code_sources_ctx(db: AsyncSession, board_id: str) -> list[dict]:
+    """Connected repos (summary only — the code itself is read by code_map_service)."""
+    from app.models import CodeSource
+    from app.services import code_index as ci
+    try:
+        rows = (await db.execute(select(CodeSource).where(CodeSource.board_id == board_id))).scalars().all()
+    except Exception:  # table missing before migration 016 — never break chat
+        return []
+    return [{"repo": r.repo, "label": r.label, "status": r.status,
+             **ci.summary(ci.Index.from_dict(r.index))} for r in rows]
 
 
 # ── System prompt builder ──────────────────────────────────────────────────────
@@ -530,6 +543,7 @@ Allowed action types and their payloads:
 - create_connector: { "source": {"kind": "element"|"step", "id": "..."}, "target": {"kind": "element"|"step", "id": "..."}, "connector_type": "sequence"|"data_flow"|"trigger"|"dependency"|"feedback"|"failure", "label": "optional string", "rationale": "why you are proposing this — shown to the user" }
 - update_connector: { "connector_id": "...", "updates": { "connector_type": "...", "label": "...", "notes": "..." }, "rationale": "..." }
 - delete_connector: { "connector_id": "...", "rationale": "..." }
+- map_from_code: { "journey": "...", "detail": "high|medium|detailed" }  (see "Mapping journeys from code")
 
 Rules:
 - Never claim to have made a change — only propose it. The user must approve each action before it is applied.
@@ -610,9 +624,40 @@ When proposing connector changes:
 """
 
 
+def _code_section(ctx: dict) -> str:
+    srcs = ctx.get("code_sources") or []
+    ready = [s for s in srcs if s.get("status") == "ready"]
+    head = "## Mapping journeys from code\n"
+    if not srcs:
+        return head + (
+            "No code is connected to this board. If the user asks to map or populate a journey from their "
+            "code, tell them to click '</> From code' above the canvas and connect their GitHub "
+            "repositories (frontend and backend). Do not invent code-based cards yourself.")
+    lines = [f'- {s["repo"]}' + (f' ({s["label"]})' if s.get("label") else "") + f': {s["status"]}'
+             + (f' — {s["screens"]} screens, {s["endpoints"]} endpoints, {s["models"]} data entities, '
+                f'{s["externals"]} third parties' if s.get("status") == "ready" else "")
+             for s in srcs]
+    return head + "Connected repositories:\n" + "\n".join(lines) + "\n\n" + (
+        "When the user asks to map, populate or reverse-engineer a journey from the code "
+        "(e.g. \"populate the GP appointments journey\"):\n"
+        "1. If they have not said how detailed it should be, ask ONE short question (plain prose, no JSON) "
+        "offering three levels: **High-level** (journey stages, main screens, grouped backend capabilities, "
+        "key data and third parties — for leaders and architects), **Medium** (one step per screen or action "
+        "with the APIs and data behind it — for service designers), **Detailed** (every endpoint, data "
+        "entity, third-party call and error path — for delivery teams). Mention they can also say which "
+        "part to focus on.\n"
+        "2. Once the journey and level are known, reply with JSON: {\"message\": \"...\", \"actions\": "
+        "[{\"type\": \"map_from_code\", \"payload\": {\"journey\": \"<journey in the user's words>\", "
+        "\"detail\": \"high|medium|detailed\"}}]}. The mapping tool reads the code and cites every card; "
+        "never create code-derived cards yourself with create_element.\n"
+        + ("" if ready else "Indexing is still running — tell the user it will be ready shortly.\n")
+    )
+
+
 def build_system_prompt(ctx: dict, role: Optional[str] = None) -> str:
     sections = [_core_section(ctx)]
     sections.append(_connectors_section(ctx))
+    sections.append(_code_section(ctx))
     if _has_ai_content(ctx):
         sections.append(_hcai_section())
     if role:
