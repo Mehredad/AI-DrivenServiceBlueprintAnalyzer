@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     @field_validator(
         "database_url", "supabase_url", "supabase_service_key",
         "secret_key", "gemini_api_key", "nim_api_key", "google_client_id",
-        "groq_api_key", "cerebras_api_key",
+        "groq_api_key", "cerebras_api_key", "openrouter_api_key",
         "allowed_origins",
         mode="before",
     )
@@ -46,15 +46,29 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
 
-    # ── Google Gemini (server-side only — never exposed to frontend)
+    # ── AI providers — all free tiers. Each model has its OWN free quota, so the
+    #    agent rotates across several models to multiply the daily allowance.
+    #    Model IDs can be overridden with env vars without a code change.
+
+    # Google Gemini (AI Studio free tier) — largest context, reads attachments.
+    # gemini-2.5-* is restricted to legacy users; Google recommends 3.8 Flash.
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_fallback_model: str = "gemini-3.5-flash-lite"
 
-    # ── Groq (free tier — Llama 3.3 70B, primary AI provider)
+    # Groq (free tier, per-model quotas, very fast). Free TPM is small (~8–12K),
+    # so Groq is only used when the prompt fits its per-minute token budget.
     groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_fallback_models: str = "llama-3.3-70b-versatile,openai/gpt-oss-20b"
 
-    # ── Cerebras (free tier — Llama 3.3 70B, secondary AI provider)
+    # Cerebras — optional (free trial now needs a card). Used only if a key is set.
     cerebras_api_key: str = ""
+    cerebras_model: str = "gpt-oss-120b"
+
+    # OpenRouter :free models — optional last-resort pool (~50 requests/day free).
+    openrouter_api_key: str = ""
+    openrouter_model: str = "openai/gpt-oss-120b:free"
 
     # ── NVIDIA NIM (OpenAI-compatible free tier — for lightweight AI tasks)
     nim_api_key: str = ""
