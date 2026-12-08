@@ -660,3 +660,20 @@ class WaitlistStatusPatch(BaseModel):
         if v not in {"new", "invited", "active", "declined"}:
             raise ValueError("status must be new|invited|active|declined")
         return v
+
+
+# ── Code-to-blueprint ─────────────────────────────────────────────────────────
+
+class CodeSourceCreate(BaseModel):
+    url:   str = Field(min_length=3, max_length=500)
+    label: Optional[str] = Field(default=None, max_length=100)
+
+
+class CodeMapRequest(BaseModel):
+    journey:    str = Field(min_length=2, max_length=300)
+    detail:     Literal["high", "medium", "detailed"] = "medium"
+    source_ids: Optional[list[str]] = None
+
+
+class CodeMapAccept(BaseModel):
+    edits: Optional[dict] = None

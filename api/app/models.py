@@ -416,3 +416,42 @@ class WaitlistSignup(Base):
     status            = Column(String(20), nullable=False, default="new")  # new | invited | active | declined
     created_at        = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at        = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CODE SOURCES (code-to-blueprint) — connected repos and their parsed index
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CodeSource(Base):
+    __tablename__ = "code_sources"
+
+    id          = Column(Uuid(as_uuid=False), primary_key=True, default=_uuid)
+    board_id    = Column(Uuid(as_uuid=False), ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id     = Column(Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    provider    = Column(String(20), nullable=False, default="github")
+    repo        = Column(String(300), nullable=False)          # "owner/name"
+    ref         = Column(String(200))                          # branch / tag
+    commit_sha  = Column(String(64))
+    label       = Column(String(100))                          # e.g. "Frontend", "API"
+    status      = Column(String(20), nullable=False, default="indexing")  # indexing|ready|failed
+    queue       = Column(JSON, default=list)                   # paths still to fetch
+    total_files = Column(Integer, default=0)
+    index       = Column(JSON, default=dict)                   # code_index.Index.to_dict()
+    error       = Column(Text)
+    created_at  = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at  = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class CodeMapJob(Base):
+    __tablename__ = "code_map_jobs"
+
+    id          = Column(Uuid(as_uuid=False), primary_key=True, default=_uuid)
+    board_id    = Column(Uuid(as_uuid=False), ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id     = Column(Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    journey     = Column(Text, nullable=False)
+    detail      = Column(String(20), nullable=False, default="medium")  # high|medium|detailed
+    status      = Column(String(20), nullable=False, default="processing")  # processing|done|failed|accepted
+    result      = Column(JSON)
+    error       = Column(Text)
+    token_count = Column(Integer)
+    created_at  = Column(DateTime(timezone=True), server_default=func.now())

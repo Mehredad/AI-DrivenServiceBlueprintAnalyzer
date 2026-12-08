@@ -3,8 +3,7 @@ name: Test & Deploy
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  pull_request:          # tests + canvas checks on every PR (incl. stacked PRs); deploy stays main-only
 
 jobs:
   test:
@@ -47,6 +46,8 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Behaviour smoke test (incremental rendering, modals)
         run: python perf/canvas_smoke.py
+      - name: Code → blueprint UI flow
+        run: python perf/code_map_ui.py
       - name: Speed budget on a large board (720 cards, 150 connectors)
         # Budgets are 2x laptop targets to absorb shared-runner variance.
         run: python perf/canvas_bench.py --check --slack 2
