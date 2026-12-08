@@ -418,3 +418,100 @@ async def test_history_invalid_offset_rejected(client, auth_headers, board):
         f"/api/agent/boards/{board['id']}/history?offset=-1", headers=auth_headers
     )
     assert r.status_code == 400
+
+
+# -- Free-tier routing (size-aware provider chain) ----------------------------
+
+def _http_err(code: int):
+    resp = httpx.Response(code, request=httpx.Request("POST", "http://x.test"))
+    return httpx.HTTPStatusError(f"{code}", request=resp.request, response=resp)
+
+
+def _big_board():
+    """Simulate a large board: a 40K-char system prompt (beyond Groq's budget)."""
+    return patch("app.services.agent_service.build_system_prompt",
+                 lambda ctx, role=None: "BOARD " * 8_000)
+
+
+def _groq_key():
+    return patch("app.services.agent_service.settings.groq_api_key", "test-groq-key")
+
+
+async def _post(client, auth_headers, board, message="Review this board."):
+    return await client.post(
+        "/api/agent/chat",
+        json={"board_id": board["id"], "message": message, "history": []},
+        headers=auth_headers,
+    )
+
+
+@pytest.mark.asyncio
+async def test_small_prompt_uses_fast_groq_first(client, auth_headers, board):
+    compat = AsyncMock(return_value=("Fast answer.", 10))
+    gemini = _make_gemini_client_mock("Gemini answer.")
+    with patch("app.services.agent_service.types", _make_types_mock()), _groq_key(), \
+         patch("app.services.agent_service._call_openai_compat", compat), \
+         patch("app.services.agent_service._get_gemini_client", return_value=gemini):
+        r = await _post(client, auth_headers, board, "hi")
+    assert r.json()["response"] == "Fast answer."
+    assert compat.await_args.args[0]["model"] == "openai/gpt-oss-120b"
+    gemini.aio.models.generate_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_large_prompt_skips_groq_and_uses_gemini(client, auth_headers, board):
+    """A prompt bigger than Groq's free per-minute budget must not be sent to
+    Groq at all (it would fail with HTTP 413); Gemini answers instead."""
+    compat = AsyncMock(return_value=("should not be used", 10))
+    gemini = _make_gemini_client_mock("Gemini handled the big board.")
+    with patch("app.services.agent_service.types", _make_types_mock()), _groq_key(), \
+         patch("app.services.agent_service._call_openai_compat", compat), \
+         patch("app.services.agent_service._get_gemini_client", return_value=gemini), \
+         _big_board():
+        r = await _post(client, auth_headers, board)
+    assert r.json()["response"] == "Gemini handled the big board."
+    compat.assert_not_awaited()
+    assert gemini.aio.models.generate_content.await_args.kwargs["model"] == "gemini-3.8-flash"
+
+
+@pytest.mark.asyncio
+async def test_groq_413_fails_over_instead_of_erroring(client, auth_headers, board):
+    compat = AsyncMock(side_effect=_http_err(413))
+    with patch("app.services.agent_service.types", _make_types_mock()), _groq_key(), \
+         patch("app.services.agent_service._call_openai_compat", compat), \
+         _gemini_ok("Recovered via Gemini."):
+        r = await _post(client, auth_headers, board, "hi")
+    assert r.json()["response"] == "Recovered via Gemini."
+
+
+@pytest.mark.asyncio
+async def test_retired_gemini_model_falls_back_to_second_gemini(client, auth_headers, board):
+    gemini = _make_gemini_client_mock("Lite model answer.")
+    gemini.aio.models.generate_content = AsyncMock(
+        side_effect=[_make_client_error(404, "NOT_FOUND"), MagicMock(
+            text="Lite model answer.", usage_metadata=MagicMock(total_token_count=5),
+            candidates=[],
+        )]
+    )
+    with patch("app.services.agent_service.types", _make_types_mock()), _compat_skip(), \
+         patch("app.services.agent_service._get_gemini_client", return_value=gemini), \
+         _big_board():
+        r = await _post(client, auth_headers, board)
+    assert r.json()["response"] == "Lite model answer."
+    models = [c.kwargs["model"] for c in gemini.aio.models.generate_content.await_args_list]
+    assert models == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+@pytest.mark.asyncio
+async def test_compact_pass_answers_when_gemini_quota_gone(client, auth_headers, board):
+    """Big board + every Gemini quota exhausted → Groq is retried with the
+    compact board summary rather than telling the user to wait 24 hours."""
+    compat = AsyncMock(return_value=("Compact answer.", 10))
+    with patch("app.services.agent_service.types", _make_types_mock()), _groq_key(), \
+         patch("app.services.agent_service._call_openai_compat", compat), \
+         _gemini_err(_make_client_error(429, "RESOURCE_EXHAUSTED")), _big_board():
+        r = await _post(client, auth_headers, board)
+    assert r.json()["response"] == "Compact answer."
+    system_sent = compat.await_args_list[0].args[2]
+    assert "BOARD BOARD" not in system_sent      # compact summary, not full board
+    assert len(system_sent) < 14_000

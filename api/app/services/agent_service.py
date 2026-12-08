@@ -1,14 +1,18 @@
 """
 Agent service — board-aware system prompt + multi-provider fallback.
 
-Provider chain (tried in order, automatic failover on rate-limit):
-  1. Groq        — Llama 3.3 70B, 128 K context, ~1 000 req/day free
-  2. Cerebras    — Llama 3.3 70B, 8 K context (free tier), ~1 000 req/day free
-  3. Gemini      — Gemini 2.5 Flash, 1 M context, ~1 500 req/day free
+Provider chain — free tiers only, each model with its own daily quota:
+  1. Groq   openai/gpt-oss-120b      fastest; only when the prompt fits its
+                                     ~8K tokens/minute free budget
+  2. Gemini gemini-3.8-flash         strongest free model, 1M context, files
+  3. Groq   llama-3.3-70b-versatile  separate quota (~12K TPM)
+  4. Gemini gemini-3.5-flash-lite    separate quota
+  5. Groq   openai/gpt-oss-20b       separate quota
+  6. Cerebras / OpenRouter :free     optional, only if a key is configured
 
-When all providers return HTTP 429 the user receives a clear
-"try again in 24 hours" message.  Switching is invisible to the user;
-history is automatically compacted when routing to Cerebras (8 K limit).
+Model IDs are env-configurable (see config.py). Switching is invisible to
+the user; a clear "try again later" message appears only when every
+provider is rate-limited.
 """
 from __future__ import annotations
 
@@ -56,40 +60,81 @@ MAX_RESPONSE_TOKENS  = 8192
 
 
 # ── Provider chain ─────────────────────────────────────────────────────────────
+#
+# Every entry is a FREE tier, and each model has its own daily quota, so
+# rotating across them multiplies the number of agent requests per day.
+#
+# input_chars: how much prompt (system + history + message) the provider can
+#   take in one request on its free tier. Groq's free plan caps tokens per
+#   MINUTE (~8K–12K incl. the reply), so large boards skip Groq and go to
+#   Gemini instead of failing with HTTP 413. ~4 chars per token.
+# max_tokens: reply budget for that provider.
+#
+# Routing (see chat()):
+#   pass 1 — providers whose budget fits the FULL board context, in order
+#            (fast Groq first when the board is small, then Gemini).
+#   pass 2 — if every pass-1 provider is exhausted, retry the small-budget
+#            providers with a COMPACT board summary, so the user still gets
+#            an answer instead of "try again tomorrow".
 
-# context_chars = context_tokens × 4 (rough chars-per-token estimate).
-# compact=True means use the condensed system prompt + trim history tightly.
-_PROVIDERS: list[dict] = [
-    {
-        "name":          "groq",
-        "url":           "https://api.groq.com/openai/v1/chat/completions",
-        "model":         "llama-3.3-70b-versatile",
-        "context_chars": 512_000,   # 128 K tokens
-        "compact":       False,
-    },
-    {
-        "name":          "cerebras",
-        "url":           "https://api.cerebras.ai/v1/chat/completions",
-        "model":         "llama-3.3-70b",
-        "context_chars": 32_000,    # 8 K tokens — free-tier hard limit
-        "compact":       True,
-    },
-    {
-        "name":          "gemini",
-        "url":           None,       # uses google-genai SDK
-        "model":         None,       # from settings.gemini_model
-        "context_chars": 4_000_000, # 1 M tokens
-        "compact":       False,
-    },
-]
+def _build_providers() -> list[dict]:
+    groq_url = "https://api.groq.com/openai/v1/chat/completions"
+    groq_fallbacks = [m.strip() for m in settings.groq_fallback_models.split(",") if m.strip()]
+
+    def _groq(model: str) -> dict:
+        # gpt-oss free tier: 8K TPM; llama-3.3-70b free tier: 12K TPM.
+        small = "gpt-oss" in model
+        return {
+            "name": "groq", "kind": "openai", "url": groq_url, "model": model,
+            "input_chars": 14_000 if small else 28_000,
+            "max_tokens": 3_500,
+        }
+
+    providers: list[dict] = [_groq(settings.groq_model)]
+    providers.append({
+        "name": "gemini", "kind": "gemini", "url": None,
+        "model": settings.gemini_model,
+        "input_chars": 2_000_000, "max_tokens": MAX_RESPONSE_TOKENS,
+    })
+    providers += [_groq(m) for m in groq_fallbacks[:1]]
+    if settings.gemini_fallback_model:
+        providers.append({
+            "name": "gemini", "kind": "gemini", "url": None,
+            "model": settings.gemini_fallback_model,
+            "input_chars": 2_000_000, "max_tokens": MAX_RESPONSE_TOKENS,
+        })
+    providers += [_groq(m) for m in groq_fallbacks[1:]]
+    providers.append({
+        "name": "cerebras", "kind": "openai",
+        "url": "https://api.cerebras.ai/v1/chat/completions",
+        "model": settings.cerebras_model,
+        "input_chars": 100_000, "max_tokens": 4_096,
+    })
+    providers.append({
+        "name": "openrouter", "kind": "openai",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "model": settings.openrouter_model,
+        "input_chars": 300_000, "max_tokens": 4_096,
+    })
+    return providers
+
+
+_PROVIDERS: list[dict] = _build_providers()
 
 
 def _provider_key(name: str) -> str:
-    if name == "groq":
-        return settings.groq_api_key
-    if name == "cerebras":
-        return settings.cerebras_api_key
-    return settings.gemini_api_key
+    return {
+        "groq":       settings.groq_api_key,
+        "cerebras":   settings.cerebras_api_key,
+        "openrouter": settings.openrouter_api_key,
+    }.get(name, settings.gemini_api_key)
+
+
+def _prompt_chars(system_prompt: str, history: list[dict], message: str) -> int:
+    return (
+        len(system_prompt) + len(message)
+        + sum(len(str(m.get("content", ""))) for m in history)
+    )
 
 
 # ── Gemini SDK client ──────────────────────────────────────────────────────────
@@ -133,6 +178,24 @@ def _is_rate_limit(exc: Exception) -> bool:
             http_code  = getattr(exc, "code", 0)
             status_str = str(getattr(exc, "status", "") or "").upper()
             return http_code == 429 or "RESOURCE_EXHAUSTED" in status_str
+    return False
+
+
+def _should_failover(exc: Exception) -> bool:
+    """True when ANOTHER provider might succeed: request too large for this
+    provider (413), model retired (404), provider down (5xx), timeouts,
+    network errors, or a missing/invalid key for this one provider."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        # 400 included: OpenAI-compatible hosts use it for model-specific
+        # rejections (e.g. context length) that another model may accept.
+        return exc.response.status_code in (400, 401, 403, 404, 408, 413, 500, 502, 503, 504, 529)
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+        return True
+    if genai_errors is not None:
+        if isinstance(exc, genai_errors.ServerError):
+            return True
+        if isinstance(exc, genai_errors.ClientError):
+            return getattr(exc, "code", 0) in (401, 403, 404)
     return False
 
 
@@ -636,7 +699,7 @@ async def _call_openai_compat(
     messages += _history_to_openai(history)
     messages.append({"role": "user", "content": message})
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
             provider["url"],
             headers={
@@ -646,7 +709,7 @@ async def _call_openai_compat(
             json={
                 "model":       provider["model"],
                 "messages":    messages,
-                "max_tokens":  MAX_RESPONSE_TOKENS,
+                "max_tokens":  provider.get("max_tokens", MAX_RESPONSE_TOKENS),
                 "temperature": 0.7,
             },
         )
@@ -717,13 +780,14 @@ async def _call_gemini(
     system_prompt: str,
     history:       list[dict],
     user_parts:    list,
+    model:         Optional[str] = None,
 ) -> tuple[str, int]:
     client   = _get_gemini_client()
     contents = _history_to_gemini(history) + [
         types.Content(role="user", parts=user_parts)
     ]
     response = await client.aio.models.generate_content(
-        model=settings.gemini_model,
+        model=model or settings.gemini_model,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
@@ -816,12 +880,13 @@ async def chat(
     """
     Call the AI with board-aware context, auto-failing over across providers.
 
-    Provider order: Groq → Cerebras → Gemini
-    - On HTTP 429 from any provider: silently try the next.
-    - If all return 429: raise AgentCallError(code="all_providers_exhausted").
-    - Requests with attachments go directly to Gemini (only provider that
-      supports inline file data).
-    - History is automatically compacted when routing to Cerebras (8 K context).
+    Free-tier provider rotation (see _build_providers):
+    - Providers whose free per-request budget can't hold the full board are
+      skipped (no wasted call, no HTTP 413), then retried with a compact
+      board summary only if every full-context provider is exhausted.
+    - On 429 / 413 / 404 / 5xx / timeout / bad key: silently try the next.
+    - If every provider is rate-limited: AgentCallError("all_providers_exhausted").
+    - Requests with attachments go to Gemini (inline file data).
 
     Returns (display_text, total_tokens, assistant_message_id, actions).
     Raises AgentCallError on any non-rate-limit AI failure.
@@ -836,7 +901,6 @@ async def chat(
     trimmed     = history[-MAX_HISTORY_MESSAGES:]
 
     # Attachments require Gemini (inline file data).
-    # If types is None (SDK not installed) skip Gemini from the non-attach chain.
     if attachment_ids:
         if types is None:
             raise HTTPException(
@@ -845,13 +909,13 @@ async def chat(
         user_parts, attach_refs = await _build_user_parts(
             db, attachment_ids, board_id, message
         )
-        providers_to_try = [p for p in _PROVIDERS if p["name"] == "gemini"]
+        providers_to_try = [p for p in _PROVIDERS if p["kind"] == "gemini"]
     else:
         user_parts   = [types.Part(text=message)] if types is not None else []
         attach_refs  = []
         providers_to_try = [
             p for p in _PROVIDERS
-            if not (p["name"] == "gemini" and genai is None)
+            if not (p["kind"] == "gemini" and genai is None)
         ]
 
     # Persist user message BEFORE the LLM call so it survives AI errors.
@@ -862,82 +926,76 @@ async def chat(
     db.add(user_msg)
     await db.commit()
 
-    # ── Provider rotation loop ──────────────────────────────────────────────
-    last_exc: Optional[Exception] = None
+    # ── Provider rotation ───────────────────────────────────────────────────
+    full_chars = _prompt_chars(full_system, trimmed, message)
+    rate_exc:  Optional[Exception] = None   # last 429 seen
+    other_exc: Optional[Exception] = None   # last non-429 failure seen
+    too_big:   list[dict] = []              # skipped in pass 1 (prompt too large)
     provider_used = "unknown"
-    text = ""
+    text   = ""
     tokens = 0
 
-    for provider in providers_to_try:
-        # Gemini manages its own key inside _get_gemini_client() / _call_gemini().
-        # Only gate non-Gemini providers on their API key here.
-        if provider["name"] != "gemini":
-            api_key = _provider_key(provider["name"])
-            if not api_key:
-                log.debug("Skipping provider %s — API key not configured.", provider["name"])
-                continue
-
-        try:
-            if provider["name"] == "gemini":
-                # Gemini SDK path — supports attachments, large context.
-                text, tokens = await _call_gemini(full_system, trimmed, user_parts)
-
-            else:
-                # OpenAI-compat path (Groq / Cerebras).
-                system = (
-                    _compact_system_prompt(ctx, role)
-                    if provider["compact"]
-                    else full_system
-                )
-                hist, was_compacted = _trim_history(
-                    trimmed, system, message, provider["context_chars"]
-                )
-                # Prepend a condensation note so the model has orientation.
-                effective_msg = message
-                if was_compacted:
-                    effective_msg = (
-                        f"[Context note: earlier messages were omitted to fit "
-                        f"this provider's context window. Board: "
-                        f"\"{ctx.get('title', 'untitled')}\" "
-                        f"({ctx.get('domain', 'unknown')} domain).]\n\n"
-                        + message
-                    )
-                text, tokens = await _call_openai_compat(
-                    provider, api_key, system, hist, effective_msg
-                )
-
-            provider_used = provider["name"]
-            break  # success — exit the loop
-
-        except Exception as exc:
-            if _is_rate_limit(exc):
-                log.warning(
-                    "Provider %s rate-limited (request_id=%s) — trying next.",
-                    provider["name"], request_id,
-                )
-                last_exc = exc
-                continue  # try next provider
-
-            # Non-rate-limit error: classify and surface immediately.
-            _consecutive_failures += 1
-            agent_error = _classify_error(exc, request_id)
-            _last_error_code = agent_error.code
-            log.error(
-                "AI error (provider=%s request_id=%s code=%s): %s: %s",
-                provider["name"], request_id, agent_error.code,
-                type(exc).__name__, exc,
-            )
-            raise AgentCallError(error=agent_error) from exc
-
-    else:
-        # Loop completed without break — every provider returned 429.
-        _consecutive_failures += 1
-        _last_error_code = "all_providers_exhausted"
-        log.warning(
-            "All AI providers rate-limited (request_id=%s). "
-            "Groq/Cerebras/Gemini daily limits exhausted.",
-            request_id,
+    async def _attempt(provider: dict, compact: bool) -> tuple[str, int]:
+        if provider["kind"] == "gemini":
+            return await _call_gemini(full_system, trimmed, user_parts, provider["model"])
+        system = _compact_system_prompt(ctx, role) if compact else full_system
+        hist, was_compacted = _trim_history(
+            trimmed, system, message, provider["input_chars"]
         )
+        effective_msg = message
+        if was_compacted or compact:
+            effective_msg = (
+                f"[Context note: a condensed board summary and only recent "
+                f"messages were sent to fit this model's limits. Board: "
+                f"\"{ctx.get('title', 'untitled')}\" "
+                f"({ctx.get('domain', 'unknown')} domain).]\n\n" + message
+            )
+        return await _call_openai_compat(
+            provider, _provider_key(provider["name"]), system, hist, effective_msg
+        )
+
+    succeeded = False
+    for compact_pass in (False, True):
+        candidates = too_big if compact_pass else providers_to_try
+        for provider in candidates:
+            # Gemini manages its own key inside _get_gemini_client(); other
+            # providers are skipped entirely when no key is configured.
+            if provider["kind"] != "gemini" and not _provider_key(provider["name"]):
+                continue
+            if not compact_pass and full_chars > provider["input_chars"]:
+                too_big.append(provider)
+                continue
+            label = f'{provider["name"]}:{provider["model"]}'
+            try:
+                text, tokens = await _attempt(provider, compact_pass)
+                provider_used = label + (" (compact)" if compact_pass else "")
+                succeeded = True
+                break
+            except Exception as exc:
+                if _is_rate_limit(exc):
+                    rate_exc = exc
+                    log.warning("Provider %s rate-limited (request_id=%s) — trying next.",
+                                label, request_id)
+                    continue
+                other_exc = exc
+                if _should_failover(exc):
+                    log.warning("Provider %s failed (%s: %s, request_id=%s) — trying next.",
+                                label, type(exc).__name__, exc, request_id)
+                    continue
+                break  # the request itself is bad — another model won't help
+        if succeeded or (other_exc is not None and not _should_failover(other_exc)):
+            break
+
+    if not succeeded:
+        _consecutive_failures += 1
+        if other_exc is not None:
+            agent_error = _classify_error(other_exc, request_id)
+            _last_error_code = agent_error.code
+            log.error("AI error (request_id=%s code=%s): %s: %s",
+                      request_id, agent_error.code, type(other_exc).__name__, other_exc)
+            raise AgentCallError(error=agent_error) from other_exc
+        _last_error_code = "all_providers_exhausted"
+        log.warning("All AI providers rate-limited (request_id=%s).", request_id)
         raise AgentCallError(
             error=AgentError(
                 code="all_providers_exhausted",
@@ -945,7 +1003,7 @@ async def chat(
                 retry_advice=RETRY_ADVICE["all_providers_exhausted"],
                 request_id=request_id,
             )
-        ) from last_exc
+        ) from rate_exc
 
     # ── Success path ────────────────────────────────────────────────────────
     _consecutive_failures = 0
